@@ -1,15 +1,18 @@
 from sklearn.feature_selection import SequentialFeatureSelector
 from sklearn.model_selection import KFold, RepeatedKFold, cross_val_score, cross_validate
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import ParameterSampler
+from sklearn.base import clone
 from sklearn.metrics import make_scorer
 from sklearn.model_selection import ( GridSearchCV, RandomizedSearchCV, KFold)
 from sklearn.metrics import make_scorer
+
 from itertools import combinations
 
 import pandas as pd
 import numpy as np
+import torch 
+
 
 from scipy.stats import loguniform, uniform, randint
 from tqdm.auto import tqdm
@@ -459,4 +462,105 @@ def show_results(
             header=not Path(csv_path).exists(),
             index=False
         )
+
+
+##########
+# PART 3 #
+##########
+
+def rw_mse_loss(outputs, labels):
+
+    weights = 1 + labels / 0.1
+
+    squared_errors = (outputs - labels)**2
+
+    loss = torch.sum(weights * squared_errors) / torch.sum(weights)
+
+    return loss
+
+def tune_cnn(images, y, data_dir, kf, param_grid, model, random_state=42):
+
+    candidates = ParameterGrid(param_grid)
+
+    results = []
+
+    for params in tqdm(candidates, desc="CNN tuning"):
+
+        train_errors = []
+        val_errors = []
+
+        for train_idx, val_idx in kf.split(images):
+
+            torch.manual_seed(random_state)
+
+            images_train = images[train_idx]
+            images_val = images[val_idx]
+
+            y_train = y[train_idx]
+            y_val = y[val_idx]
+
+            cnn = model(**params)
+
+            cnn.fit(images_train, y_train, data_dir)
+
+            y_pred_train = cnn.predict(images_train, data_dir)
+            y_pred_val = cnn.predict(images_val, data_dir)
+
+            train_errors.append(rw_rmse(y_train, y_pred_train))
+            val_errors.append(rw_rmse(y_val, y_pred_val))
+
+        results.append({
+            "params": params,
+            "mean_train_score": np.mean(train_errors),
+            "mean_test_score": np.mean(val_errors),
+            "std_test_score": np.std(val_errors)
+        })
+
+    results = pd.DataFrame(results)
+
+    return results.sort_values("mean_test_score").reset_index(drop=True)
+
+def tune_model_part3(
+    folds_data,
+    model,
+    param_grid,
+    n_iter=200
+):
+
+    candidates = ParameterSampler(
+        param_grid,
+        n_iter=n_iter,
+        random_state=42
+    )
+
+    results = []
+
+    for params in tqdm(candidates, desc="Hyperparameter tuning"):
+
+        train_errors = []
+        val_errors = []
+
+        for fold in folds_data:
+
+            estimator = clone(model)
+            estimator.set_params(**params)
+
+            estimator.fit(fold["X_train_combined"], fold["y_train"])
+
+            y_pred_train = estimator.predict(fold["X_train_combined"])
+            y_pred_val = estimator.predict(fold["X_val_combined"])
+
+            train_errors.append(rw_rmse(fold["y_train"], y_pred_train))
+            val_errors.append(rw_rmse(fold["y_val"], y_pred_val))
+
+        results.append({
+            "params": params,
+            "mean_train_score": np.mean(train_errors),
+            "mean_test_score": np.mean(val_errors),
+            "std_test_score": np.std(val_errors)
+        })
+
+    results = pd.DataFrame(results)
+
+    return results.sort_values("mean_test_score").reset_index(drop=True)
 
